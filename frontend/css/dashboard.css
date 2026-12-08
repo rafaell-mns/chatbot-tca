@@ -365,3 +365,41 @@ body[data-page="summaries"] .overview-only {
     padding: 22px 13px calc(18px + env(safe-area-inset-bottom));
   }
 }
+/* Histórico e visualização dos resumos */
+.summary-history-list {
+  display: grid;
+  gap: 10px;
+}
+.summary-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid #443653;
+  border-radius: 10px;
+  background: #1c1726;
+}
+.summary-history-details { display: grid; gap: 5px; min-width: 0; }
+.summary-history-details strong { color: var(--text); font-size: 12px; }
+.summary-history-details small, .summary-metadata { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.summary-history-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.summary-viewer {
+  margin: 14px 0;
+  padding: 18px;
+  border: 1px solid #59466f;
+  border-radius: 10px;
+  background: #1c1726;
+}
+.summary-viewer h3 { margin: 0; color: var(--text); font: 800 15px Manrope, sans-serif; }
+.summary-viewer .summary-metadata { margin: 7px 0 14px; }
+.summary-content { color: #e8e0f1; font-size: 13px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .summary-history-item { align-items: flex-start; flex-direction: column; }
+  .summary-history-actions { width: 100%; }
+}
+
+/* Exibe a biblioteca de documentos na central de resumos */
+body[data-page="summaries"] #documentos {
+  display: block !important;
+}

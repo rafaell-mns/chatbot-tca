@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/frontend/css/dashboard.css">
   <script src="/frontend/js/api.js" defer></script>
   <script src="/frontend/js/dashboard.js" defer></script>
+  <script src="/frontend/js/resumos.js" defer></script>
 </head>
 <body class="dashboard-body" data-page="summaries">
   <div class="dashboard-layout">
@@ -33,7 +34,7 @@
 
       <div class="sidebar-bottom">
         <div class="sidebar-note">
-          Os resumos serão habilitados quando a API de processamento estiver disponível.
+          Gere resumos individuais ou reúna de 2 a 10 documentos em um resumo integrado.
         </div>
         <button id="logout-button" class="logout-button" type="button">↪ Sair da conta</button>
       </div>
@@ -166,7 +167,7 @@
         <p id="selection-feedback" class="inline-feedback" role="status" aria-live="polite"></p>
 
         <p class="dependency-note">
-          A geração de resumos individuais e integrados depende da API de processamento de PDFs.
+          Para um resumo individual, selecione exatamente um PDF. Para um resumo integrado, selecione de 2 a 10 PDFs.
         </p>
       </section>
 
@@ -194,7 +195,7 @@
                     type="button" disabled>
               Gerar resumo individual
             </button>
-            <small>Disponível após a integração da API.</small>
+            <small id="individual-summary-hint">Selecione exatamente um documento.</small>
           </article>
 
           <article class="summary-option">
@@ -208,7 +209,7 @@
                     type="button" disabled>
               Gerar resumo integrado
             </button>
-            <small>Disponível após a integração da API.</small>
+            <small id="integrated-summary-hint">Selecione de 2 a 10 documentos.</small>
           </article>
         </div>
 
@@ -222,7 +223,7 @@
 
           <div id="summary-history-list" class="empty-state">
             <strong>Nenhum resumo disponível.</strong>
-            O histórico será exibido quando a API estiver integrada.
+            Seus resumos gerados aparecerão aqui.
           </div>
         </div>
 

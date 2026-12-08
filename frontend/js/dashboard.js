@@ -47,6 +47,11 @@
         : `${count} documento(s) selecionado(s).`;
 
     $("validate-selection").disabled = count === 0;
+
+    // Compartilha a seleção com funcionalidades específicas da página.
+    window.dispatchEvent(new CustomEvent("document-selection-change", {
+      detail: { ids: Array.from(selectedIds) }
+    }));
   }
 
   function renderFiles(files) {
@@ -337,6 +342,11 @@
       button.disabled = selectedIds.size === 0;
     }
   }
+
+  // API pública mínima para páginas que precisam consumir a seleção atual.
+  window.DocumentosApp = {
+    getSelectedIds: () => Array.from(selectedIds)
+  };
 
   async function initialize() {
     const token = localStorage.getItem(AppAPI.TOKEN_KEY);
