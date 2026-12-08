@@ -1,21 +1,19 @@
+# Segredos e ambientes virtuais
 .env
-__pycache__/
-venv/
-node_modules/
-*.pyc
-.vscode/
-*.db
-
-backend/uploads/
-backend/storage/
-
-# Ambiente virtual e configurações locais
 .venv/
-.env
+venv/
+
+# Python
+__pycache__/
+*.pyc
 
 # Banco de dados local
 *.db
 
-# Arquivos temporários do Python
-__pycache__/
-*.pyc
+# Arquivos enviados pelos usuários (imagens de perfil e PDFs)
+backend/uploads/
+backend/storage/
+
+# Outros
+node_modules/
+.vscode/

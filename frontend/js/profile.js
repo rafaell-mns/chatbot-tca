@@ -113,7 +113,7 @@
     }
 
     const form = new FormData();
-    form.append("imagem", file);
+    form.append("arquivo", file);
     try {
       const result = await AppAPI.request("/users/me/imagem", {
         method: "POST",

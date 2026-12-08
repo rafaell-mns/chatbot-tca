@@ -11,11 +11,12 @@ Aplicação de chatbot em que vários usuários conversam ao mesmo tempo. Cada u
 3. [Tecnologias e decisões técnicas](#tecnologias-e-decisões-técnicas)
 4. [Estrutura do repositório](#estrutura-do-repositório)
 5. [Como rodar localmente](#como-rodar-localmente)
-6. [Documentação da API](#documentação-da-api)
-7. [Teste de concorrência](#teste-de-concorrência)
-8. [Publicação](#publicação)
-9. [Limitações conhecidas](#limitações-conhecidas)
-10. [Equipe](#equipe)
+6. [Autenticação e perfil](#autenticação-e-perfil)
+7. [Documentação da API](#documentação-da-api)
+8. [Teste de concorrência](#teste-de-concorrência)
+9. [Publicação](#publicação)
+10. [Limitações conhecidas](#limitações-conhecidas)
+11. [Equipe](#equipe)
 
 ## Acesso rápido
 
@@ -104,12 +105,13 @@ cd chatbot-tca
 
 ### 2. Criar o arquivo `.env` na raiz do projeto
 
-Copie o `.env.example` para `.env` e preencha a chave:
+Copie o `.env.example` para `.env` e preencha as chaves (depois de alterar o `.env`, reinicie o servidor):
 
 ```text
 OPENROUTER_API_KEY=sua_chave_aqui
 LLM_MOCK=0
 LLM_MODELS=openrouter/free
+SECRET_KEY=troque-por-um-texto-longo-e-aleatorio
 ```
 
 | Variável | Para que serve |
@@ -117,6 +119,8 @@ LLM_MODELS=openrouter/free
 | `OPENROUTER_API_KEY` | Chave da API do OpenRouter (https://openrouter.ai). |
 | `LLM_MOCK` | Com `1`, o servidor responde com texto simulado, sem chamar o LLM. Útil para testes de carga. |
 | `LLM_MODELS` | Modelos separados por vírgula, em ordem de prioridade. |
+| `SECRET_KEY` | Chave que assina os tokens de login. **Obrigatória**: sem ela o login responde erro 500. Para gerar: `python -c "import secrets; print(secrets.token_hex(32))"`. |
+| `CORS_ORIGINS` | Opcional. Endereços extras autorizados a chamar a API pelo navegador, separados por vírgula. Por padrão: `http://127.0.0.1:8000` e `http://localhost:8000`. |
 
 O arquivo `.env` não vai para o GitHub (está no `.gitignore`).
 
@@ -126,7 +130,7 @@ O arquivo `.env` não vai para o GitHub (está no `.gitignore`).
 cd backend
 python -m venv venv
 venv\Scripts\activate          # Linux/Mac: source venv/bin/activate
-pip install -r requirements.txt
+pip install -r ../requirements.txt
 uvicorn main:app --reload
 ```
 
@@ -142,6 +146,108 @@ A interface também pode ser aberta direto do computador (dois cliques no arquiv
 |---|---|
 | `index.html?api=aws` | AWS (http://18.118.163.6:8000) |
 | `index.html?api=render` | Render (https://chatbot-tca.onrender.com) |
+
+## Autenticação e perfil
+
+Cadastro, login, proteção de rotas e edição de perfil (RF-001 e parte do RF-006). Para rodar, siga a seção anterior; lembre de definir a `SECRET_KEY` no `.env`.
+
+### Rotas
+
+| Método | Rota | Proteção | Descrição |
+|---|---|---|---|
+| POST | `/auth/register` | pública | Cadastro (JSON). Retorna `201` |
+| POST | `/auth/login` | pública | Login (formulário). Retorna o token |
+| GET | `/auth/me` | token | Dados do usuário logado |
+| GET | `/users/me` | token | Perfil do usuário logado |
+| PATCH | `/users/me` | token | Edita nome e/ou descrição |
+| POST | `/users/me/imagem` | token | Envia a imagem de perfil (campo `arquivo`) |
+| DELETE | `/users/me/imagem` | token | Remove a imagem de perfil |
+| GET | `/media/perfil/<arquivo>` | pública | Serve as imagens de perfil |
+
+#### Cadastro
+
+Corpo JSON: `nome_completo`, `username`, `email`, `senha` (obrigatórios) e `descricao` (opcional).
+
+- `username`: 3 a 50 caracteres (letras, números e `_`), salvo em minúsculas.
+- `senha`: 8 a 72 bytes.
+- `nome_completo`: de 2 a 150 caracteres.
+- `409` se o username ou o e-mail já existirem; `422` se os dados forem inválidos.
+
+#### Login
+
+Os dados vão como **formulário** (`application/x-www-form-urlencoded`), não como JSON:
+
+- `username`: o username ou o e-mail
+- `password`: a senha
+
+Resposta: `{"access_token": "...", "token_type": "bearer"}`. O token vale 60 minutos. Usuário inexistente e senha errada retornam a mesma mensagem (`401`).
+
+#### Usando o token
+
+Em toda rota protegida, enviar o cabeçalho:
+
+```
+Authorization: Bearer <access_token>
+```
+
+Exemplo em JavaScript:
+
+```js
+const resp = await fetch("/auth/login", {
+  method: "POST",
+  body: new URLSearchParams({ username, password }),
+});
+const { access_token } = await resp.json();
+localStorage.setItem("token", access_token);
+
+// requisição protegida
+fetch("/users/me", { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } });
+```
+
+#### Perfil
+
+- `PATCH /users/me` altera só os campos enviados: `nome_completo` (não pode ficar vazio) e `descricao` (até 500 caracteres; `null` apaga). Tentar alterar `email`, `username` ou `senha` por essa rota retorna `422`.
+- Imagem de perfil: PNG, JPG ou WEBP, com no máximo 2 MB. O formato é verificado pelo conteúdo do arquivo (`400` se inválido, `413` se grande demais). O nome salvo é gerado pelo sistema, e a imagem anterior é apagada ao trocar. No banco fica só o caminho (`/media/perfil/...`).
+
+### Como proteger uma rota nova
+
+```python
+from fastapi import Depends
+from dependencies import get_current_user
+from models import User
+
+@router.get("/arquivos")
+def listar(usuario: User = Depends(get_current_user)):
+    # usuario.id é o dono; filtrar sempre por ele
+    ...
+```
+
+Sem token, ou com token inválido ou expirado, a rota responde `401` automaticamente.
+
+### Arquivos
+
+| Arquivo | Função |
+|---|---|
+| `database.py` | Conexão com o banco (SQLite por padrão, em `backend/app.db`) e `get_db` |
+| `models.py` | Tabela `users` |
+| `schemas.py` | Formatos de entrada e saída da API (a resposta nunca inclui senha) |
+| `security.py` | Hash de senha (bcrypt) e criação/validação do token (JWT) |
+| `dependencies.py` | `get_current_user`, que entrega o usuário logado |
+| `auth_routes.py` | Cadastro, login e `/auth/me` |
+| `profile_routes.py` | Perfil e imagem de perfil |
+
+### Decisões de segurança
+
+- A senha nunca é guardada: o banco guarda só o hash (bcrypt).
+- A resposta da API nunca devolve senha nem hash.
+- O token é assinado com a `SECRET_KEY` e expira em 60 minutos.
+- Uploads de imagem são validados por conteúdo e tamanho, e salvos com nome gerado pelo sistema.
+
+### Avisos para o grupo
+
+- **PDFs não podem ir para `uploads/perfil`**, pois essa pasta é pública (`/media/perfil`). Os PDFs devem ficar em outra pasta, sem URL pública, e ser entregues por uma rota protegida que confira o dono.
+- O projeto não usa migrações. Se uma coluna da tabela `users` mudar, apague `backend/app.db` e suba o servidor de novo.
+- No deploy (EC2), definir a `SECRET_KEY` no `.env` do servidor.
 
 ## Documentação da API
 
@@ -264,7 +370,8 @@ O backend está publicado em uma instância EC2 da AWS e acessível pela interne
 - O servidor roda com o Uvicorn do ambiente virtual do projeto, escutando em todos os endereços (`0.0.0.0`) na porta 8000: `uvicorn main:app --host 0.0.0.0 --port 8000`, a partir da pasta `backend`.
 - O processo é gerenciado como serviço do systemd (`chatbot.service`), habilitado para iniciar junto com a instância e com reinício automático (`Restart=always`). Ele continua rodando mesmo sem nenhum terminal aberto.
 - A porta 8000 está liberada no Security Group da instância.
-- A chave do OpenRouter e as demais variáveis ficam em um arquivo `.env` na pasta `backend/` da instância, fora do repositório.
+- A chave do OpenRouter, a `SECRET_KEY` e as demais variáveis ficam em um arquivo `.env` na pasta `backend/` da instância, fora do repositório. Sem a `SECRET_KEY`, o login não funciona.
+- Ao atualizar o código na instância (`git pull`), rode também `pip install -r ../requirements.txt` dentro de `backend/` e reinicie o serviço (`sudo systemctl restart chatbot`).
 - Mantenha **um único worker**, porque as sessões ficam na memória do processo.
 
 ### Render (alternativa)

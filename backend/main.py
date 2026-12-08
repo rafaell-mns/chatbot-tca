@@ -1,4 +1,5 @@
 
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -35,11 +36,22 @@ def pagina_inicial():
 
 
 # Configuração de CORS
+# A interface é servida pelo próprio FastAPI (mesma origem), então o navegador nem
+# usa CORS nesse caso. A lista abaixo só vale para acessos vindos de outro endereço.
+# Para liberar outro endereço, defina CORS_ORIGINS no .env (separados por vírgula).
+CORS_ORIGINS = [
+    origem.strip()
+    for origem in os.getenv(
+        "CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000"
+    ).split(",")
+    if origem.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Rotas da aplicação
