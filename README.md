@@ -1,20 +1,20 @@
-# Chatbot multiusuário
+# Aplicação Web de Resumo de Documentos
 
-Trabalho final da disciplina Tópicos em Computação Aplicada (UFPI, 2026.2).
+Projeto final da disciplina Tópicos em Computação Aplicada (UFPI, 2026.2).
 
-Aplicação de chatbot em que vários usuários conversam ao mesmo tempo. Cada usuário recebe um ID de sessão único (UUID) quando se conecta, e o histórico de cada conversa fica isolado das demais.
+Aplicação web para gerenciar documentos PDF e gerar resumos individuais e integrados (vários PDFs em um só resumo) com modelos de LLM. O projeto parte do chatbot multiusuário entregue antes na disciplina e reaproveita a integração com o LLM (`llm_service.py`).
 
 ## Sumário
 
 1. [Acesso rápido](#acesso-rápido)
-2. [Como funciona](#como-funciona)
+2. [Funcionalidades](#funcionalidades)
 3. [Tecnologias e decisões técnicas](#tecnologias-e-decisões-técnicas)
 4. [Estrutura do repositório](#estrutura-do-repositório)
 5. [Como rodar localmente](#como-rodar-localmente)
-6. [Autenticação e perfil](#autenticação-e-perfil)
-7. [Documentação da API](#documentação-da-api)
-8. [Teste de concorrência](#teste-de-concorrência)
-9. [Publicação](#publicação)
+6. [API](#api)
+7. [Desempenho dos resumos](#desempenho-dos-resumos)
+8. [Deploy na AWS](#deploy-na-aws)
+9. [Como atualizar o servidor](#como-atualizar-o-servidor)
 10. [Limitações conhecidas](#limitações-conhecidas)
 11. [Equipe](#equipe)
 
@@ -22,73 +22,86 @@ Aplicação de chatbot em que vários usuários conversam ao mesmo tempo. Cada u
 
 | O quê | Endereço |
 |---|---|
-| Interface de chat (AWS) | http://18.118.163.6:8000/ |
-| Endpoint público da API (AWS) | http://18.118.163.6:8000 |
-| Documentação interativa (Swagger) | http://18.118.163.6:8000/docs |
-| Alternativa: interface e API no Render | https://chatbot-tca.onrender.com/ |
+| Aplicação (AWS) | http://18.189.188.10/ |
+| Documentação interativa (Swagger) | http://18.189.188.10/docs |
 | Código-fonte | https://github.com/rafaell-mns/chatbot-tca |
 
-> A publicação principal está em uma instância EC2 da AWS. O Render fica como alternativa: no plano gratuito dele, o serviço entra em repouso depois de um tempo sem acessos, e a primeira requisição depois disso pode levar mais de meio minuto.
+> O IP público da instância muda se ela for parada e iniciada de novo (reiniciar não muda). Veja [Limitações conhecidas](#limitações-conhecidas).
 
-### Teste rápido pela API
+## Funcionalidades
 
-Em três comandos (no Prompt de Comando, Linux ou Mac):
-
-```bash
-# 1. Criar uma sessão e copiar o session_id da resposta
-curl -X POST http://18.118.163.6:8000/sessions
-
-# 2. Fazer uma pergunta (troque COLE-O-ID-AQUI pelo session_id)
-curl -X POST http://18.118.163.6:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"session_id": "COLE-O-ID-AQUI", "message": "Olá!"}'
-
-# 3. Ver o histórico da sessão
-curl http://18.118.163.6:8000/sessions/COLE-O-ID-AQUI/history
-```
-
-## Como funciona
-
-1. O cliente chama `POST /sessions` e recebe um `session_id` (UUID).
-2. A cada pergunta, o cliente chama `POST /chat` com o `session_id` e a mensagem.
-3. O servidor acrescenta a mensagem ao histórico daquela sessão, envia o histórico ao modelo de linguagem e devolve a resposta.
-4. Sessões diferentes nunca compartilham histórico.
+| Código | Funcionalidade |
+|---|---|
+| RF-001 | Cadastro e login de usuários, com proteção de dados sensíveis |
+| RF-002 | Upload de PDF (até 50 MB, validação de formato, acesso restrito ao dono) |
+| RF-003 | Listagem e seleção (individual e múltipla) dos arquivos do usuário |
+| RF-004 | Resumo de um único PDF, com armazenamento do resultado |
+| RF-005 | Resumo integrado de vários PDFs, com armazenamento do resultado |
+| RF-006 | Dashboard pós-login: navegação, edição de perfil, upload, listagem e visualização de documentos e resumos |
 
 ## Tecnologias e decisões técnicas
 
-### Escolhas
-
 | Parte | Escolha | Por quê |
 |---|---|---|
-| Backend | Python + FastAPI | Suporta concorrência com `async`, gera a documentação da API automaticamente e valida os dados. |
-| Servidor | Uvicorn | Servidor ASGI que acompanha o FastAPI. |
-| LLM | OpenRouter | Uma única API dá acesso a vários modelos, inclusive gratuitos, sem custo para o projeto. |
-| Modelo | `openrouter/free` | Roteador que escolhe um modelo gratuito disponível. A lista pode ser fixada pela variável `LLM_MODELS`. |
-| Sessões | UUID + dicionário em memória | O enunciado aceita histórico efêmero, e a solução evita dependências extras. |
-| Frontend | HTML, CSS e JavaScript puros | Interface simples, sem etapa de build. |
+| Backend | Python + FastAPI | Suporta `async`, gera a documentação da API automaticamente e valida os dados. |
+| Servidor de aplicação | Uvicorn | Servidor ASGI que acompanha o FastAPI. |
+| Banco de dados | SQLite + SQLAlchemy | Guarda usuários e metadados dos arquivos e dos resumos, sem serviço extra para manter. |
+| Autenticação | JWT (`pyjwt`) + `bcrypt` | Token de acesso nas rotas protegidas e senhas armazenadas apenas como hash. |
+| PDFs | `pypdf` | Extração de texto das páginas. |
+| LLM | OpenRouter | Uma única API dá acesso a vários modelos, inclusive gratuitos. |
+| Modelo | `openrouter/free` | Roteador que escolhe um modelo gratuito disponível. Pode ser fixado por `LLM_MODELS`. |
+| Proxy reverso | Nginx | Publica a aplicação na porta 80 e libera uploads de até 50 MB. |
 
-### Decisões técnicas
+### Como o resumo é gerado
 
-- **Concorrência:** a chamada ao LLM roda em `asyncio.to_thread`, então uma resposta lenta de um usuário não trava os outros.
-- **Lock por sessão:** mensagens da mesma sessão são processadas em ordem, e sessões diferentes não se bloqueiam.
-- **Tolerância a falhas:** se um modelo falhar ou responder vazio, o servidor tenta o próximo da lista `LLM_MODELS`. Se todos falharem, a API devolve o erro 502.
-- **Limite de contexto:** só as últimas 20 mensagens do histórico são enviadas ao modelo, com timeout de 45 segundos por chamada.
-- **Sessão perdida:** se a sessão deixar de existir, a API responde 404 e o frontend cria uma nova automaticamente.
+1. O texto é extraído do PDF, até `RESUMO_MAX_PAGINAS` páginas.
+2. Em arquivos grandes, o texto é dividido em partes de `RESUMO_CHUNK_CHARS` caracteres.
+3. As partes são resumidas em paralelo (até `RESUMO_MAX_PARALELO` chamadas ao mesmo tempo) e depois consolidadas em um único resumo.
+4. No resumo integrado, o texto dos arquivos selecionados é combinado, respeitando o limite `RESUMO_MAX_CHARS`.
+5. O resumo é salvo no banco, junto com o modelo usado e o tempo de geração.
+6. Se um modelo falha ou demora mais que `RESUMO_TIMEOUT_S`, o servidor tenta outro. Passando de `RESUMO_PRAZO_S`, a API responde com erro 504.
 
 ## Estrutura do repositório
 
 ```text
 chatbot-tca/
 ├── backend/
-│   ├── main.py               # app FastAPI, CORS e rota /health
-│   ├── routes.py             # rotas da API
-│   ├── session_manager.py    # sessões em memória (UUID, histórico, lock)
+│   ├── main.py               # app FastAPI, CORS, /health e entrega do frontend
+│   ├── database.py           # conexão com o banco (SQLAlchemy)
+│   ├── models.py             # modelos de usuário
+│   ├── security.py           # hash de senha e JWT
+│   ├── dependencies.py       # dependências de autenticação
+│   ├── auth_routes.py        # cadastro e login
+│   ├── profile_routes.py     # perfil do usuário
+│   ├── arquivo_models.py     # modelos de arquivo
+│   ├── arquivo_schemas.py
+│   ├── arquivo_service.py    # armazenamento dos PDFs
+│   ├── arquivo_routes.py     # upload e listagem
+│   ├── pdf_service.py        # extração de texto e divisão em partes
 │   ├── llm_service.py        # integração com o OpenRouter
-│   ├── test_concorrencia.py  # teste com vários usuários simultâneos
-│   └── requirements.txt
+│   ├── resumo_schemas.py
+│   ├── resumo_service.py     # resumo individual e integrado
+│   ├── resumo_routes.py      # rotas de resumo
+│   ├── routes.py             # rotas do chatbot (herdadas do trabalho anterior)
+│   ├── session_manager.py    # sessões do chatbot
+│   ├── test_arquivos.py
+│   ├── test_resumos.py
+│   └── test_concorrencia.py
 ├── frontend/
-│   └── index.html            # interface de chat (escolhe o backend: AWS ou Render)
-├── .env.example
+│   ├── index.html            # login e cadastro
+│   ├── dashboard.html        # painel principal e menu de navegação
+│   ├── profile.html          # edição do perfil (nome, descrição e imagem)
+│   ├── documentos.html       # upload e listagem de PDFs
+│   ├── selecao.html          # seleção de arquivos e geração de resumos
+│   ├── resumos.html          # visualização dos resumos salvos
+│   ├── chatbot.html          # chatbot (herdado do trabalho anterior)
+│   ├── css/                  # folhas de estilo das páginas
+│   └── js/
+│       ├── api.js            # chamadas à API (fetch) e funções compartilhadas
+│       ├── auth.js           # login, cadastro e gerenciamento do token
+│       ├── dashboard.js      # lógica do painel e gerenciamento de documentos
+│       └── profile.js        # lógica de edição do perfil
+├── requirements.txt          # dependências (na raiz do repositório)
 └── README.md
 ```
 
@@ -105,32 +118,44 @@ cd chatbot-tca
 
 ### 2. Criar o arquivo `.env` na raiz do projeto
 
-Copie o `.env.example` para `.env` e preencha as chaves (depois de alterar o `.env`, reinicie o servidor):
-
 ```text
+SECRET_KEY=uma_chave_longa_e_aleatoria
 OPENROUTER_API_KEY=sua_chave_aqui
 LLM_MOCK=0
 LLM_MODELS=openrouter/free
-SECRET_KEY=troque-por-um-texto-longo-e-aleatorio
 ```
 
-| Variável | Para que serve |
-|---|---|
-| `OPENROUTER_API_KEY` | Chave da API do OpenRouter (https://openrouter.ai). |
-| `LLM_MOCK` | Com `1`, o servidor responde com texto simulado, sem chamar o LLM. Útil para testes de carga. |
-| `LLM_MODELS` | Modelos separados por vírgula, em ordem de prioridade. |
-| `SECRET_KEY` | Chave que assina os tokens de login. **Obrigatória**: sem ela o login responde erro 500. Para gerar: `python -c "import secrets; print(secrets.token_hex(32))"`. |
-| `CORS_ORIGINS` | Opcional. Endereços extras autorizados a chamar a API pelo navegador, separados por vírgula. Por padrão: `http://127.0.0.1:8000` e `http://localhost:8000`. |
+Para gerar uma `SECRET_KEY`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+| Variável | Obrigatória | Para que serve |
+|---|---|---|
+| `SECRET_KEY` | Sim | Assina os tokens de login (JWT). Sem ela, o servidor não inicia. |
+| `OPENROUTER_API_KEY` | Sim (com `LLM_MOCK=0`) | Chave da API do OpenRouter (https://openrouter.ai). |
+| `LLM_MOCK` | Não | Com `1`, o servidor responde com texto simulado, sem chamar o LLM. |
+| `LLM_MODELS` | Não | Modelos separados por vírgula, em ordem de prioridade. Padrão: `openrouter/free`. |
+| `LLM_TENTATIVAS` | Não | Tentativas por modelo. Padrão: 3. |
+| `DATABASE_URL` | Não | URL do banco. Padrão: SQLite em `backend/app.db`. |
+| `PDF_STORAGE_DIR` | Não | Pasta dos PDFs enviados. Padrão: `backend/storage/pdfs`. |
+| `RESUMO_CHUNK_CHARS` | Não | Tamanho de cada parte enviada ao LLM, em caracteres. Padrão: 12000. |
+| `RESUMO_MAX_PAGINAS` | Não | Máximo de páginas lidas por PDF. Padrão: 80. |
+| `RESUMO_MAX_CHARS` | Não | Texto máximo enviado ao LLM em um resumo. Padrão: 72000. |
+| `RESUMO_MAX_PARALELO` | Não | Chamadas simultâneas ao LLM. Padrão: 5. |
+| `RESUMO_TIMEOUT_S` | Não | Timeout de cada chamada ao LLM, em segundos. Padrão: 25. |
+| `RESUMO_PRAZO_S` | Não | Limite total de um resumo, em segundos (erro 504 se passar). Padrão: 90. |
 
 O arquivo `.env` não vai para o GitHub (está no `.gitignore`).
 
 ### 3. Instalar as dependências e iniciar o backend
 
 ```bash
+python -m venv .venv
+.venv\Scripts\activate          # Linux/Mac: source .venv/bin/activate
+pip install -r requirements.txt
 cd backend
-python -m venv venv
-venv\Scripts\activate          # Linux/Mac: source venv/bin/activate
-pip install -r ../requirements.txt
 uvicorn main:app --reload
 ```
 
@@ -138,205 +163,61 @@ O servidor sobe em `http://127.0.0.1:8000`, e a documentação interativa fica e
 
 ### 4. Abrir a interface
 
-Com o backend rodando, abra `http://127.0.0.1:8000/` no navegador. O próprio backend entrega a interface (`frontend/index.html`), e a página usa o mesmo endereço da API.
+Com o backend rodando, abra `http://127.0.0.1:8000/` no navegador.
 
-A interface também pode ser aberta direto do computador (dois cliques no arquivo). Nesse caso, ela usa o backend da AWS por padrão. Para escolher o backend, acrescente um parâmetro ao endereço:
+### 5. Testes
 
-| Endereço | Backend usado |
-|---|---|
-| `index.html?api=aws` | AWS (http://18.118.163.6:8000) |
-| `index.html?api=render` | Render (https://chatbot-tca.onrender.com) |
-
-## Autenticação e perfil
-
-Cadastro, login, proteção de rotas e edição de perfil (RF-001 e parte do RF-006). Para rodar, siga a seção anterior; lembre de definir a `SECRET_KEY` no `.env`.
-
-### Rotas
-
-| Método | Rota | Proteção | Descrição |
-|---|---|---|---|
-| POST | `/auth/register` | pública | Cadastro (JSON). Retorna `201` |
-| POST | `/auth/login` | pública | Login (formulário). Retorna o token |
-| GET | `/auth/me` | token | Dados do usuário logado |
-| GET | `/users/me` | token | Perfil do usuário logado |
-| PATCH | `/users/me` | token | Edita nome e/ou descrição |
-| POST | `/users/me/imagem` | token | Envia a imagem de perfil (campo `arquivo`) |
-| DELETE | `/users/me/imagem` | token | Remove a imagem de perfil |
-| GET | `/media/perfil/<arquivo>` | pública | Serve as imagens de perfil |
-
-#### Cadastro
-
-Corpo JSON: `nome_completo`, `username`, `email`, `senha` (obrigatórios) e `descricao` (opcional).
-
-- `username`: 3 a 50 caracteres (letras, números e `_`), salvo em minúsculas.
-- `senha`: 8 a 72 bytes.
-- `nome_completo`: de 2 a 150 caracteres.
-- `409` se o username ou o e-mail já existirem; `422` se os dados forem inválidos.
-
-#### Login
-
-Os dados vão como **formulário** (`application/x-www-form-urlencoded`), não como JSON:
-
-- `username`: o username ou o e-mail
-- `password`: a senha
-
-Resposta: `{"access_token": "...", "token_type": "bearer"}`. O token vale 60 minutos. Usuário inexistente e senha errada retornam a mesma mensagem (`401`).
-
-#### Usando o token
-
-Em toda rota protegida, enviar o cabeçalho:
-
-```
-Authorization: Bearer <access_token>
+```bash
+cd backend
+pytest
 ```
 
-Exemplo em JavaScript:
+## API
 
-```js
-const resp = await fetch("/auth/login", {
-  method: "POST",
-  body: new URLSearchParams({ username, password }),
-});
-const { access_token } = await resp.json();
-localStorage.setItem("token", access_token);
+A lista completa e atualizada de rotas, com os campos de cada uma, está no Swagger: `http://18.189.188.10/docs`. Para testar as rotas protegidas, faça login e use o botão **Authorize**.
 
-// requisição protegida
-fetch("/users/me", { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } });
-```
-
-#### Perfil
-
-- `PATCH /users/me` altera só os campos enviados: `nome_completo` (não pode ficar vazio) e `descricao` (até 500 caracteres; `null` apaga). Tentar alterar `email`, `username` ou `senha` por essa rota retorna `422`.
-- Imagem de perfil: PNG, JPG ou WEBP, com no máximo 2 MB. O formato é verificado pelo conteúdo do arquivo (`400` se inválido, `413` se grande demais). O nome salvo é gerado pelo sistema, e a imagem anterior é apagada ao trocar. No banco fica só o caminho (`/media/perfil/...`).
-
-### Como proteger uma rota nova
-
-```python
-from fastapi import Depends
-from dependencies import get_current_user
-from models import User
-
-@router.get("/arquivos")
-def listar(usuario: User = Depends(get_current_user)):
-    # usuario.id é o dono; filtrar sempre por ele
-    ...
-```
-
-Sem token, ou com token inválido ou expirado, a rota responde `401` automaticamente.
-
-### Arquivos
-
-| Arquivo | Função |
-|---|---|
-| `database.py` | Conexão com o banco (SQLite por padrão, em `backend/app.db`) e `get_db` |
-| `models.py` | Tabela `users` |
-| `schemas.py` | Formatos de entrada e saída da API (a resposta nunca inclui senha) |
-| `security.py` | Hash de senha (bcrypt) e criação/validação do token (JWT) |
-| `dependencies.py` | `get_current_user`, que entrega o usuário logado |
-| `auth_routes.py` | Cadastro, login e `/auth/me` |
-| `profile_routes.py` | Perfil e imagem de perfil |
-
-### Decisões de segurança
-
-- A senha nunca é guardada: o banco guarda só o hash (bcrypt).
-- A resposta da API nunca devolve senha nem hash.
-- O token é assinado com a `SECRET_KEY` e expira em 60 minutos.
-- Uploads de imagem são validados por conteúdo e tamanho, e salvos com nome gerado pelo sistema.
-
-### Avisos para o grupo
-
-- **PDFs não podem ir para `uploads/perfil`**, pois essa pasta é pública (`/media/perfil`). Os PDFs devem ficar em outra pasta, sem URL pública, e ser entregues por uma rota protegida que confira o dono.
-- O projeto não usa migrações. Se uma coluna da tabela `users` mudar, apague `backend/app.db` e suba o servidor de novo.
-- No deploy (EC2), definir a `SECRET_KEY` no `.env` do servidor.
-
-## Documentação da API
-
-URL base: `http://18.118.163.6:8000` (AWS). A mesma API também responde no Render, em `https://chatbot-tca.onrender.com`.
+### Rotas de resumo
 
 | Método | Rota | Descrição |
 |---|---|---|
-| POST | `/sessions` | Cria uma sessão |
-| POST | `/chat` | Envia uma pergunta e recebe a resposta |
-| GET | `/sessions/{session_id}/history` | Devolve o histórico da sessão |
-| DELETE | `/sessions/{session_id}` | Apaga a sessão |
+| POST | `/resumos/individual` | Resumo de um PDF |
+| POST | `/resumos/integrado` | Resumo consolidado de vários PDFs |
 | GET | `/health` | Verifica se o servidor está no ar |
 
-### POST /sessions
-
-Cria uma sessão e devolve o ID único.
-
-```bash
-curl -X POST http://18.118.163.6:8000/sessions
-```
-
-Resposta (200):
-
-```json
-{ "session_id": "04daf7df-8d3a-4c26-930c-2f24a0eefcf6" }
-```
-
-### POST /chat
-
-Envia uma pergunta dentro de uma sessão e recebe a resposta do modelo.
+### POST /resumos/individual
 
 Corpo da requisição:
 
 ```json
-{ "session_id": "04daf7df-8d3a-4c26-930c-2f24a0eefcf6", "message": "Olá! Pode me ajudar a organizar meus estudos?" }
+{ "arquivo_id": 2, "regenerar": false }
 ```
 
-```bash
-curl -X POST http://18.118.163.6:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"session_id": "COLE-O-ID-AQUI", "message": "Olá!"}'
-```
+### POST /resumos/integrado
 
-Resposta (200):
+Corpo da requisição:
 
 ```json
-{ "session_id": "04daf7df-8d3a-4c26-930c-2f24a0eefcf6", "reply": "Olá! Claro, vamos organizar..." }
+{ "arquivo_ids": [2, 3], "regenerar": false }
 ```
 
-### GET /sessions/{session_id}/history
-
-Devolve o histórico da sessão.
-
-```bash
-curl http://18.118.163.6:8000/sessions/COLE-O-ID-AQUI/history
-```
-
-Resposta (200):
+Resposta (200), nas duas rotas:
 
 ```json
 {
-  "history": [
-    { "role": "user", "content": "Olá!" },
-    { "role": "assistant", "content": "Olá! Como posso ajudar?" }
-  ]
+  "id": 1,
+  "tipo": "individual",
+  "conteudo": "texto do resumo...",
+  "modelo": "nome-do-modelo",
+  "tempo_geracao_s": 11.38,
+  "criado_em": "2026-12-08T15:56:14.409699",
+  "arquivos": [
+    { "id": 2, "nome_original": "arquivo.pdf", "tamanho_bytes": 82246, "criado_em": "2026-12-08T15:55:43.131944" }
+  ],
+  "dentro_da_meta": true
 }
 ```
 
-### DELETE /sessions/{session_id}
-
-Apaga a sessão e o histórico dela.
-
-```bash
-curl -X DELETE http://18.118.163.6:8000/sessions/COLE-O-ID-AQUI
-```
-
-Resposta (200):
-
-```json
-{ "deleted": true }
-```
-
-### GET /health
-
-Verifica se o servidor está no ar.
-
-```json
-{ "status": "ok" }
-```
+`dentro_da_meta` indica se o tempo de geração ficou abaixo de 30 segundos. Com `regenerar: true`, o resumo é gerado de novo em vez de reaproveitar o já salvo.
 
 ### Códigos de erro
 
@@ -344,47 +225,184 @@ As respostas de erro vêm no formato `{ "detail": "mensagem explicando o problem
 
 | Código | Quando acontece |
 |---|---|
-| 404 | A sessão não existe (ID errado, ou o servidor reiniciou). Crie outra com `POST /sessions`. |
-| 422 | Corpo inválido, por exemplo `message` vazia ou ausente. |
-| 502 | O modelo de linguagem falhou. A pergunta é removida do histórico, e o cliente pode tentar de novo. |
+| 401 | Token ausente, inválido ou expirado. |
+| 404 | Arquivo ou recurso não encontrado (ou de outro usuário). |
+| 422 | Corpo inválido. |
+| 502 | O modelo de linguagem falhou. |
+| 504 | O resumo passou do prazo máximo (`RESUMO_PRAZO_S`). |
 
-> **Windows:** os exemplos com `curl` funcionam no Prompt de Comando (cmd), no Linux e no Mac. No PowerShell, o `curl` é um apelido de outro comando e as aspas do JSON são alteradas. Nele, use o Swagger em `/docs` ou o comando `Invoke-RestMethod`.
+## Desempenho dos resumos
 
-## Teste de concorrência
+Meta do projeto: tempo de geração menor que 30 segundos.
 
-O script `backend/test_concorrencia.py` simula vários usuários ao mesmo tempo e confere se cada sessão tem UUID próprio e histórico isolado.
+| Teste | Tempo |
+|---|---|
+| Resumo individual (1 PDF) | cerca de 11 s |
+| Resumo integrado (2 PDFs), medições iniciais | 29,7 s e 32,2 s |
+| Resumo integrado, depois de ajustar `RESUMO_MAX_CHARS=40000` e `RESUMO_TIMEOUT_S=15` | dentro da meta |
 
-```bash
-cd backend
-python test_concorrencia.py http://127.0.0.1:8000 20
+O tempo varia entre execuções porque o `openrouter/free` escolhe modelos gratuitos diferentes a cada chamada. Para mais estabilidade, fixe um modelo rápido em `LLM_MODELS`.
+
+## Deploy na AWS
+
+### Arquitetura
+
+```text
+Internet ──► Security Group (80/443; 22 restrito) ──► EC2 t3.micro (Ubuntu)
+                                                       ├── Nginx (porta 80)
+                                                       └── Uvicorn (127.0.0.1:8000, systemd)
+                                                            ├── SQLite (backend/app.db)
+                                                            └── PDFs (backend/storage/pdfs)
 ```
 
-O último número é a quantidade de usuários simultâneos. Para testar sem gastar chamadas ao LLM, inicie o servidor com `LLM_MOCK=1` no `.env`.
+| Recurso | Configuração |
+|---|---|
+| Região | us-east-2 (Ohio) |
+| VPC | `resumo-pdf-vpc`, dedicada à aplicação (INF-001) |
+| Subnet | `resumo-pdf-subnet-public1-us-east-2a`, pública, com tabela de rotas para o Internet Gateway (INF-001) |
+| Security Group | `resumo-pdf-sg` (INF-002) |
+| Entrada | HTTP 80 e HTTPS 443 abertos; SSH 22 restrito ao IP do administrador |
+| Saída | Liberada (necessária para chamar o OpenRouter e instalar pacotes) |
+| Instância | EC2 `t3.micro` (2 vCPU, 1 GB de RAM), Ubuntu, IPv4 público (INF-003) |
+| Memória extra | Swap de 1 GB, porque a instância tem pouca RAM |
 
-## Publicação
+### Passo a passo
 
-### AWS EC2 (principal)
+**1. Rede e instância (console da AWS)**
 
-O backend está publicado em uma instância EC2 da AWS e acessível pela internet em http://18.118.163.6:8000.
+1. Criar a VPC `resumo-pdf-vpc` com uma subnet pública e o Internet Gateway (assistente "VPC e muito mais").
+2. Criar o Security Group `resumo-pdf-sg` com as regras de entrada da tabela acima.
+3. Criar a instância EC2 `t3.micro` (Ubuntu) nessa subnet, com IP público automático e o Security Group acima.
+4. Criar um par de chaves (`resumo-pdf-key.pem`) e baixar o arquivo.
 
-- O servidor roda com o Uvicorn do ambiente virtual do projeto, escutando em todos os endereços (`0.0.0.0`) na porta 8000: `uvicorn main:app --host 0.0.0.0 --port 8000`, a partir da pasta `backend`.
-- O processo é gerenciado como serviço do systemd (`chatbot.service`), habilitado para iniciar junto com a instância e com reinício automático (`Restart=always`). Ele continua rodando mesmo sem nenhum terminal aberto.
-- A porta 8000 está liberada no Security Group da instância.
-- A chave do OpenRouter, a `SECRET_KEY` e as demais variáveis ficam em um arquivo `.env` na pasta `backend/` da instância, fora do repositório. Sem a `SECRET_KEY`, o login não funciona.
-- Ao atualizar o código na instância (`git pull`), rode também `pip install -r ../requirements.txt` dentro de `backend/` e reinicie o serviço (`sudo systemctl restart chatbot`).
-- Mantenha **um único worker**, porque as sessões ficam na memória do processo.
+**2. Conectar por SSH (PowerShell)**
 
-### Render (alternativa)
+```powershell
+cd "$env:USERPROFILE\Downloads"
+icacls .\resumo-pdf-key.pem /inheritance:r
+icacls .\resumo-pdf-key.pem /grant:r "$($env:USERNAME):(R)"
+ssh -i .\resumo-pdf-key.pem ubuntu@IP_PUBLICO_DA_INSTANCIA
+```
 
-O mesmo backend também está publicado como Web Service no Render, em https://chatbot-tca.onrender.com. As variáveis (`OPENROUTER_API_KEY`, `LLM_MODELS`) ficam configuradas no painel do Render, e não no repositório.
+**3. Preparar o servidor**
+
+```bash
+sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+sudo apt update && sudo apt install -y python3-venv python3-pip git nginx
+```
+
+**4. Baixar o código e instalar as dependências**
+
+```bash
+git clone https://github.com/rafaell-mns/chatbot-tca.git
+cd chatbot-tca
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+**5. Criar o `.env` na raiz do repositório**
+
+```bash
+echo "SECRET_KEY=$(python3 -c 'import secrets;print(secrets.token_hex(32))')" > .env
+printf "LLM_MOCK=0\nLLM_MODELS=openrouter/free\n" >> .env
+nano .env        # acrescente a linha OPENROUTER_API_KEY=sua_chave_aqui
+chmod 600 .env
+```
+
+**6. Serviço systemd**
+
+```bash
+sudo tee /etc/systemd/system/resumo.service > /dev/null << 'EOF'
+[Unit]
+Description=Resumo de PDFs (FastAPI)
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/chatbot-tca/backend
+ExecStart=/home/ubuntu/chatbot-tca/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now resumo
+sudo systemctl status resumo --no-pager
+```
+
+O serviço inicia junto com a instância e reinicia sozinho se cair.
+
+**7. Nginx**
+
+```bash
+sudo tee /etc/nginx/sites-available/resumo > /dev/null << 'EOF'
+server {
+    listen 80 default_server;
+    server_name _;
+    client_max_body_size 50M;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 120s;
+    }
+}
+EOF
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -sf /etc/nginx/sites-available/resumo /etc/nginx/sites-enabled/resumo
+sudo nginx -t && sudo systemctl reload nginx
+curl http://127.0.0.1/health
+```
+
+`client_max_body_size 50M` libera o upload de PDFs de até 50 MB, e `proxy_read_timeout` evita que o Nginx corte resumos demorados.
+
+**8. Conferir**
+
+Abra `http://IP_PUBLICO_DA_INSTANCIA/` no navegador e `http://IP_PUBLICO_DA_INSTANCIA/docs` para testar a API.
+
+## Como atualizar o servidor
+
+No computador, envie as mudanças:
+
+```bash
+git add .
+git commit -m "descrição da mudança"
+git push
+```
+
+No servidor (via SSH):
+
+```bash
+cd ~/chatbot-tca
+git pull
+source .venv/bin/activate
+pip install -r requirements.txt
+sudo systemctl restart resumo
+```
+
+O `.env`, o banco (`app.db`) e os PDFs enviados ficam no servidor e não são afetados pelo `git pull`.
+
+Comandos úteis:
+
+```bash
+sudo systemctl status resumo --no-pager   # estado do serviço
+sudo journalctl -u resumo -n 50 --no-pager # últimos logs
+sudo systemctl status nginx --no-pager
+```
 
 ## Limitações conhecidas
 
-- O histórico fica em memória: ele é perdido quando o servidor reinicia ou entra em repouso. Nesse caso, a interface cria uma sessão nova e avisa o usuário.
-- O modelo `openrouter/free` escolhe modelos gratuitos, então a velocidade e o estilo das respostas podem variar entre uma mensagem e outra.
-- O endereço da AWS usa HTTP, sem criptografia. Por isso, a página servida pelo Render (que usa HTTPS) usa o próprio Render, e não a AWS, para não ser bloqueada pelo navegador.
-- A instância não usa IP elástico, então o IP público (`18.118.163.6`) muda se ela for parada e iniciada de novo (reiniciar não muda). Se isso acontecer, o endereço da AWS neste README e no `index.html` precisa ser atualizado.
-- No plano gratuito do Render, a primeira requisição depois de um período parado é lenta.
+- O acesso é por HTTP, sem criptografia. Em produção, o ideal é um domínio com HTTPS (por exemplo, Let's Encrypt).
+- A instância não usa IP elástico, então o IP público muda se ela for parada e iniciada de novo. Se isso acontecer, atualize o endereço neste README e no frontend.
+- O banco SQLite e os PDFs ficam no disco da própria instância. Se a instância for apagada, os dados são perdidos.
+- O `openrouter/free` usa modelos gratuitos, então a velocidade e o estilo dos resumos variam, e o resumo integrado pode ficar perto do limite de 30 s.
+- A instância `t3.micro` tem 1 GB de RAM. Muitos resumos simultâneos podem deixar o servidor lento, mesmo com o swap.
+- Mantenha um único worker do Uvicorn, porque as sessões do chatbot ficam na memória do processo.
 
 ## Equipe
 
@@ -392,3 +410,13 @@ O mesmo backend também está publicado como Web Service no Render, em https://c
 - Cauã Martins
 - Francisco Rafael
 - Samara Feitosa
+
+### Divisão de responsabilidades
+
+| Integrante | Responsabilidade |
+|---|---|
+| Bernardo Cavalcante | Autenticação, perfil e banco de dados |
+| Samara Feitosa | Upload, listagem e tabelas de arquivos e resumos | 
+| Francisco Rafael | LLM (resumos individual e integrado) e infraestrutura AWS |
+| Cauã Martins | Frontend e dashboard |
+
