@@ -154,3 +154,8 @@ label { font-size: 13px; color: #eee7f8; }
   .form-panel { min-height: 100svh; padding: 28px 22px calc(34px + env(safe-area-inset-bottom)); }
   .form-footer { bottom: calc(12px + env(safe-area-inset-bottom)); }
 }
+
+/* Oculta a opção Seleção atual dos menus */
+a.nav-link[href="/frontend/selecao.html"] {
+    display: none !important;
+}
